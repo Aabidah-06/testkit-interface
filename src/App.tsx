@@ -22,6 +22,7 @@ import {
   filterCompatibilityRows,
   type HostPlatform,
   configPresets,
+  duplicatePreset,
   exportPresetBundle,
   importPresetBundle,
   LOCAL_PRESETS_STORAGE_KEY,
@@ -1264,6 +1265,22 @@ export default function App() {
     });
     setNewPresetName("");
     announce(`Preset ${trimmed} saved`);
+  };
+
+  const handleDuplicatePreset = (preset: SavedPreset) => {
+    setSavedPresets((current) => {
+      const next = duplicatePreset(current, preset);
+      const created = next[next.length - 1];
+      try {
+        const builtInNames = new Set(configPresets.map((p) => p.name));
+        window.localStorage.setItem(
+          LOCAL_PRESETS_STORAGE_KEY,
+          JSON.stringify(next.filter((p) => !builtInNames.has(p.name))),
+        );
+      } catch { /* storage is optional */ }
+      if (created) announce(`Duplicated preset as ${created.name}`);
+      return next;
+    });
   };
 
   const applyPreset = (preset: SavedPreset) => {
@@ -2589,6 +2606,7 @@ export default function App() {
                     {differs && <span className="preset-badge">different workflow</span>}
                   </label>
                   <button type="button" className="button secondary" onClick={() => applyPreset(preset)}>Restore</button>
+                  <button type="button" className="button secondary" onClick={() => handleDuplicatePreset(preset)}>Duplicate</button>
                   <button type="button" className="button secondary" aria-pressed={preferred} onClick={() => setPreferredPreset(preset)}>
                     {preferred ? "Preferred" : "Prefer for this workflow"}
                   </button>

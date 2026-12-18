@@ -80,6 +80,23 @@ export function saveNamedPreset(
   return [...presets, entry];
 }
 
+export function duplicatePreset(presets: readonly SavedPreset[], source: SavedPreset): SavedPreset[] {
+  const names = new Set(presets.map((p) => p.name));
+  let candidate = `${source.name} (copy)`;
+  let index = 2;
+  while (names.has(candidate)) {
+    candidate = `${source.name} (copy ${index++})`;
+  }
+  return [
+    ...presets,
+    {
+      name: candidate,
+      options: { ...source.options },
+      savedAt: new Date().toISOString(),
+    },
+  ];
+}
+
 export function installationStepId(title: string): string {
   return `install-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}`;
 }
