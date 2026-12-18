@@ -150,6 +150,19 @@ export function diffPresetOverrides(
   return diffs;
 }
 
+export function filterPresetsByQuery(
+  presets: readonly SavedPreset[],
+  query: string,
+): SavedPreset[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...presets];
+  return presets.filter((preset) => {
+    const nameMatch = preset.name.toLowerCase().includes(q);
+    const pathMatch = (preset.options.path ?? "").toLowerCase().includes(q);
+    return nameMatch || pathMatch;
+  });
+}
+
 export function exportPresetBundle(presets: SavedPreset[]): string {
   return JSON.stringify({ version: 1, presets }, null, 2);
 }
