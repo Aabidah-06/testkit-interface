@@ -125,6 +125,31 @@ export function restorePreset(preset: SavedPreset): Partial<CommandOptions> {
   return { ...preset.options };
 }
 
+export interface PresetOverrideField {
+  key: keyof CommandOptions;
+  from: string;
+  to: string;
+}
+
+export function diffPresetOverrides(
+  current: Partial<CommandOptions>,
+  preset: SavedPreset,
+): PresetOverrideField[] {
+  const keys: (keyof CommandOptions)[] = ["command", "path", "format", "open", "fn", "ramp", "strict"];
+  const diffs: PresetOverrideField[] = [];
+  for (const key of keys) {
+    const nextVal = preset.options[key];
+    if (nextVal !== undefined && nextVal !== current[key]) {
+      diffs.push({
+        key,
+        from: String(current[key] ?? ""),
+        to: String(nextVal),
+      });
+    }
+  }
+  return diffs;
+}
+
 export function exportPresetBundle(presets: SavedPreset[]): string {
   return JSON.stringify({ version: 1, presets }, null, 2);
 }

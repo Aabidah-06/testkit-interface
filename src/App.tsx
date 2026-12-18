@@ -22,6 +22,7 @@ import {
   filterCompatibilityRows,
   type HostPlatform,
   configPresets,
+  diffPresetOverrides,
   duplicatePreset,
   exportPresetBundle,
   importPresetBundle,
@@ -1041,6 +1042,7 @@ export default function App() {
     }
   });
   const [newPresetName, setNewPresetName] = useState("");
+  const [previewPreset, setPreviewPreset] = useState<SavedPreset | null>(null);
   const [selectedPresetNames, setSelectedPresetNames] = useState<string[]>([]);
   const [moduleFilter, setModuleFilter] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<ModuleCategory | null>(null);
@@ -2605,6 +2607,7 @@ export default function App() {
                     <span>{preset.name}</span>
                     {differs && <span className="preset-badge">different workflow</span>}
                   </label>
+                  <button type="button" className="button secondary" onClick={() => setPreviewPreset(preset)}>Preview</button>
                   <button type="button" className="button secondary" onClick={() => applyPreset(preset)}>Restore</button>
                   <button type="button" className="button secondary" onClick={() => handleDuplicatePreset(preset)}>Duplicate</button>
                   <button type="button" className="button secondary" aria-pressed={preferred} onClick={() => setPreferredPreset(preset)}>
@@ -2615,6 +2618,33 @@ export default function App() {
                 </li>;
               })}
             </ol>
+            {previewPreset && (() => {
+              const diffs = diffPresetOverrides({ command, path, format, open, fn, ramp, strict }, previewPreset);
+              return (
+                <div className="preset-preview" role="region" aria-label={`Preview overrides for ${previewPreset.name}`}>
+                  <h4>Overrides for {previewPreset.name}</h4>
+                  {diffs.length === 0 ? (
+                    <p>No fields would change.</p>
+                  ) : (
+                    <ul>
+                      {diffs.map((d) => (
+                        <li key={d.key}>
+                          <strong>{d.key}</strong>: {d.from || "(unset)"} → {d.to}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="preset-preview-actions">
+                    <button type="button" className="button primary" onClick={() => { applyPreset(previewPreset); setPreviewPreset(null); }}>
+                      Apply preset
+                    </button>
+                    <button type="button" className="button secondary" onClick={() => setPreviewPreset(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
             <label className="preset-import">Import bundle
               <input type="file" accept="application/json,.json" onChange={async (event) => {
                 const file = event.target.files?.[0];
