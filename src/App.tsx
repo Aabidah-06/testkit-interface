@@ -24,7 +24,10 @@ import {
   configPresets,
   exportPresetBundle,
   importPresetBundle,
+  LOCAL_PRESETS_STORAGE_KEY,
+  loadLocalPresets,
   restorePreset,
+  saveNamedPreset,
   type SavedPreset,
   existingRustInstallationSteps,
   installationStepId,
@@ -1025,7 +1028,18 @@ export default function App() {
   });
   // Issue #143: Command history for restore functionality
   const [commandHistory, setCommandHistory] = useState<CommandOptions[]>([]);
-  const [savedPresets, setSavedPresets] = useState<SavedPreset[]>(() => configPresets.map((preset) => ({ ...preset, savedAt: new Date().toISOString() })));
+  const [savedPresets, setSavedPresets] = useState<SavedPreset[]>(() => {
+    const defaults: SavedPreset[] = configPresets.map((preset) => ({ ...preset, savedAt: new Date().toISOString() }));
+    try {
+      const local = loadLocalPresets(window.localStorage.getItem(LOCAL_PRESETS_STORAGE_KEY));
+      const byName = new Map(defaults.map((p) => [p.name, p]));
+      for (const item of local) byName.set(item.name, item);
+      return Array.from(byName.values());
+    } catch {
+      return defaults;
+    }
+  });
+  const [newPresetName, setNewPresetName] = useState("");
   const [selectedPresetNames, setSelectedPresetNames] = useState<string[]>([]);
   const [moduleFilter, setModuleFilter] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<ModuleCategory | null>(null);
@@ -1232,6 +1246,24 @@ export default function App() {
     setOpenFlagExplanation(null);
     resetForCommandChange();
     setAnnouncement(`Active command: ${next}`);
+  };
+
+  const saveCurrentAsPreset = () => {
+    const trimmed = newPresetName.trim();
+    if (!trimmed) return;
+    setSavedPresets((current) => {
+      const next = saveNamedPreset(current, trimmed, { command, path, format, open, fn, ramp, strict });
+      try {
+        const builtInNames = new Set(configPresets.map((p) => p.name));
+        window.localStorage.setItem(
+          LOCAL_PRESETS_STORAGE_KEY,
+          JSON.stringify(next.filter((p) => !builtInNames.has(p.name))),
+        );
+      } catch { /* storage is optional */ }
+      return next;
+    });
+    setNewPresetName("");
+    announce(`Preset ${trimmed} saved`);
   };
 
   const applyPreset = (preset: SavedPreset) => {
@@ -2531,7 +2563,19 @@ export default function App() {
           <section className="preset-panel" aria-labelledby="preset-heading">
             <div className="preset-panel-header">
               <div><h3 id="preset-heading">Project presets</h3><p>Restore a saved configuration or reorder your workflow presets.</p></div>
-              <button type="button" className="button secondary" onClick={exportSelectedPresets}>Export selected</button>
+              <div className="preset-save-controls">
+                <input
+                  type="text"
+                  aria-label="New preset name"
+                  placeholder="Preset name"
+                  value={newPresetName}
+                  onChange={(e) => setNewPresetName(e.target.value)}
+                />
+                <button type="button" className="button secondary" disabled={!newPresetName.trim()} onClick={saveCurrentAsPreset}>
+                  Save preset
+                </button>
+                <button type="button" className="button secondary" onClick={exportSelectedPresets}>Export selected</button>
+              </div>
             </div>
             <ol className="preset-list">
               {savedPresets.map((preset, index) => {

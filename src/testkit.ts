@@ -45,6 +45,40 @@ export interface SavedPreset {
 }
 
 export const INSTALL_PROGRESS_STORAGE_KEY = "testkit.installation-progress";
+export const LOCAL_PRESETS_STORAGE_KEY = "testkit.local-presets";
+
+export function loadLocalPresets(raw: string | null): SavedPreset[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SavedPreset =>
+        Boolean(item && typeof item === "object" && typeof (item as SavedPreset).name === "string" && (item as SavedPreset).options && typeof (item as SavedPreset).options === "object"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveNamedPreset(
+  presets: readonly SavedPreset[],
+  name: string,
+  options: Partial<CommandOptions>,
+): SavedPreset[] {
+  const trimmed = name.trim();
+  if (!trimmed) return [...presets];
+  const entry: SavedPreset = {
+    name: trimmed,
+    options: { ...options },
+    savedAt: new Date().toISOString(),
+  };
+  const idx = presets.findIndex((p) => p.name === trimmed);
+  if (idx >= 0) {
+    return presets.map((p, i) => (i === idx ? entry : p));
+  }
+  return [...presets, entry];
+}
 
 export function installationStepId(title: string): string {
   return `install-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}`;
