@@ -67,4 +67,10 @@ describe("Copy as Script bash syntax (#262)", () => {
       expect(result.status, result.stderr).toBe(0);
     });
   });
+
+  it("keeps #fixtures as a quoted positional argument in multiline coverage command (#503)", () => {
+    const script = formatCommandAsScript({ ...baseOptions, command: "coverage", path: "#fixtures" });
+    expect(script).toContain('PROJECT_PATH="#fixtures"');
+    expect(findBashSyntaxErrors(script)).toEqual([]);
+  });
 });
