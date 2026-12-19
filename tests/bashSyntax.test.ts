@@ -73,4 +73,10 @@ describe("Copy as Script bash syntax (#262)", () => {
     expect(script).toContain('PROJECT_PATH="#fixtures"');
     expect(findBashSyntaxErrors(script)).toEqual([]);
   });
+
+  it("handles apostrophes in generated script assignments (#500)", () => {
+    const script = formatCommandAsScript({ ...baseOptions, command: "coverage", path: "Ada's tests" });
+    expect(script).toContain("Ada");
+    expect(findBashSyntaxErrors(script)).toEqual([]);
+  });
 });
