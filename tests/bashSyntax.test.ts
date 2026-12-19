@@ -85,4 +85,10 @@ describe("Copy as Script bash syntax (#262)", () => {
     expect(script).toContain('"~/sample"');
     expect(findBashSyntaxErrors(script)).toEqual([]);
   });
+
+  it("keeps literal glob characters in coverage paths (#497)", () => {
+    const script = formatCommandAsScript({ ...baseOptions, command: "coverage", path: "[reports]*" });
+    expect(script).toContain('PROJECT_PATH="[reports]*"');
+    expect(findBashSyntaxErrors(script)).toEqual([]);
+  });
 });
