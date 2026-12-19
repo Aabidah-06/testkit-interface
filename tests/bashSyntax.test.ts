@@ -79,4 +79,10 @@ describe("Copy as Script bash syntax (#262)", () => {
     expect(script).toContain("Ada");
     expect(findBashSyntaxErrors(script)).toEqual([]);
   });
+
+  it("preserves literal tilde prefixes in audit paths (#498)", () => {
+    const script = formatCommandAsScript({ ...baseOptions, command: "audit", path: "~/sample" });
+    expect(script).toContain('"~/sample"');
+    expect(findBashSyntaxErrors(script)).toEqual([]);
+  });
 });
