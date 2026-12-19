@@ -981,6 +981,7 @@ function useCopyFeedback() {
 export default function App() {
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [command, setCommand] = useState<CommandName>("coverage");
+  const [compactDensity, setCompactDensity] = useState(false);
   const [path, setPath] = useState(".");
   const [format, setFormat] = useState<"html" | "lcov" | "text">("html");
   const [open, setOpen] = useState(true);
@@ -2537,6 +2538,14 @@ export default function App() {
             >
               Print command
             </button>
+            <button
+              type="button"
+              className="button secondary"
+              aria-pressed={compactDensity}
+              onClick={() => setCompactDensity((prev) => !prev)}
+            >
+              {compactDensity ? "Standard density" : "Compact density"}
+            </button>
           </div>
           <section className="preset-panel" aria-labelledby="preset-heading">
             <div className="preset-panel-header">
@@ -2620,7 +2629,7 @@ export default function App() {
           </button>
         </div>
         <div
-          className="builder"
+          className={`builder${compactDensity ? " compact-workbench" : ""}`}
           role="tabpanel"
           id="command-workbench-panel"
           aria-labelledby={`command-tab-${command}`}
