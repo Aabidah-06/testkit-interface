@@ -1024,7 +1024,9 @@ export default function App() {
   const [commandHistory, setCommandHistory] = useState<CommandOptions[]>([]);
   const [savedPresets, setSavedPresets] = useState<SavedPreset[]>(() => configPresets.map((preset) => ({ ...preset, savedAt: new Date().toISOString() })));
   const savedPresetsRef = useRef(savedPresets);
-  savedPresetsRef.current = savedPresets;
+  useEffect(() => {
+    savedPresetsRef.current = savedPresets;
+  }, [savedPresets]);
   const draftVersionRef = useRef(0);
   const markDraftEdited = useCallback(() => {
     draftVersionRef.current += 1;

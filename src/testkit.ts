@@ -189,7 +189,7 @@ export function quoteShellArg(
   return "'" + value.replace(/'/g, "'\"'\"'") + "'";
 }
 const quote = (value: string, options: CommandOptions) =>
-  quoteShellArg(value, options.shell);
+  quoteShellArg(protectOptionPrefix(value), options.shell);
 
 /**
  * A path that begins with "-" would be parsed by the CLI as an option flag
