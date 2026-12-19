@@ -2527,6 +2527,16 @@ export default function App() {
             >
               Restore previous ({commandHistory.length})
             </button>
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => {
+                if (typeof window !== "undefined") window.print();
+              }}
+              aria-label="Print active command"
+            >
+              Print command
+            </button>
           </div>
           <section className="preset-panel" aria-labelledby="preset-heading">
             <div className="preset-panel-header">

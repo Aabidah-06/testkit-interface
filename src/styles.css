@@ -1770,12 +1770,23 @@ footer {
   .install,
   .modules,
   .docs,
-  .commands,
+  .command-tabs,
+  .command-actions,
+  .preset-panel,
   .guide-card,
   .command-reference,
   footer,
-  .back-to-top {
+  .back-to-top,
+  button {
     display: none !important;
+  }
+
+  .commands,
+  .builder {
+    display: block !important;
+    background: white !important;
+    color: black !important;
+    border-color: #999 !important;
   }
   
   .quick-reference-card {
