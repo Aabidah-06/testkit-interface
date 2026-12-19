@@ -982,6 +982,7 @@ export default function App() {
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [command, setCommand] = useState<CommandName>("coverage");
   const [compactDensity, setCompactDensity] = useState(false);
+  const [paneSplitPct, setPaneSplitPct] = useState(52);
   const [path, setPath] = useState(".");
   const [format, setFormat] = useState<"html" | "lcov" | "text">("html");
   const [open, setOpen] = useState(true);
@@ -2478,7 +2479,12 @@ export default function App() {
         </div>
       </section>
 
-      <section className="commands" id="commands" tabIndex={-1}>
+      <section
+        className="commands"
+        id="commands"
+        tabIndex={-1}
+        style={{ "--workbench-split": `${paneSplitPct}%` } as Record<string, string>}
+      >
         <div className="command-copy">
           <p className="eyebrow">CLI workbench</p>
           {/* #101 — heading receives focus after workflow tab switch */}
@@ -2546,6 +2552,27 @@ export default function App() {
             >
               {compactDensity ? "Standard density" : "Compact density"}
             </button>
+            <div
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-label="Resize settings and output panes"
+              aria-valuemin={35}
+              aria-valuemax={70}
+              aria-valuenow={paneSplitPct}
+              className="pane-resize-handle"
+              onKeyDown={(event) => {
+                if (event.key === "ArrowLeft") {
+                  event.preventDefault();
+                  setPaneSplitPct((prev) => Math.max(35, prev - 5));
+                } else if (event.key === "ArrowRight") {
+                  event.preventDefault();
+                  setPaneSplitPct((prev) => Math.min(70, prev + 5));
+                }
+              }}
+            >
+              Pane split: {paneSplitPct}%
+            </div>
           </div>
           <section className="preset-panel" aria-labelledby="preset-heading">
             <div className="preset-panel-header">
