@@ -1372,3 +1372,125 @@ Outcome: (record findings count and exit status after running)
 This ensures audit results are reproducible across code changes.`;
   return note;
 }
+
+// Issues #453-#456: Coverage format guide, command variants, workspace member
+// picker and troubleshooting lookup. All helpers are pure and never run commands.
+
+export type CoverageConsumer = "browser" | "terminal" | "tool";
+
+export interface CoverageFormatRecommendation {
+  format: CommandOptions["format"];
+  reason: string;
+}
+
+/** Recommends a Coverage report format from how the output will be read (#453). */
+export function recommendCoverageFormat(consumer: CoverageConsumer): CoverageFormatRecommendation {
+  switch (consumer) {
+    case "browser":
+      return { format: "html", reason: "Interactive HTML report for viewing in a browser." };
+    case "terminal":
+      return { format: "text", reason: "Plain terminal summary for reading in the shell." };
+    case "tool":
+      return { format: "lcov", reason: "Machine-readable lcov trace for CI and coverage tools." };
+  }
+}
+
+/** Applies a recommended format only after the user explicitly confirms it (#453). */
+export function applyCoverageFormatRecommendation(
+  options: CommandOptions,
+  recommendation: CoverageFormatRecommendation,
+  confirmed: boolean,
+): CommandOptions {
+  if (!confirmed) return options;
+  return { ...options, format: recommendation.format };
+}
+
+export interface CoverageHtmlVariants {
+  withoutOpen: string;
+  withOpen: string;
+}
+
+const coverageHtmlCommand = (path: string, open: boolean): string => {
+  const target = hasPath(path) ? quoteShellArg(protectOptionPrefix(path)) : ".";
+  return ["soroban-testkit coverage", target, "--format html", ...(open ? ["--open"] : [])].join(" ");
+};
+
+/**
+ * Both HTML Coverage commands, each copyable on its own (#455). Paths with
+ * spaces are quoted once, so the output matches the selected report format.
+ */
+export function buildCoverageHtmlVariants(options: Pick<CommandOptions, "path">): CoverageHtmlVariants {
+  return {
+    withoutOpen: coverageHtmlCommand(options.path, false),
+    withOpen: coverageHtmlCommand(options.path, true),
+  };
+}
+
+/** Parses pasted workspace member entries, from Cargo.toml snippets or plain lines (#454). */
+export function parseWorkspaceMembers(pasted: string): string[] {
+  const members: string[] = [];
+  for (const rawLine of pasted.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const quoted = [...line.matchAll(/"([^"]+)"|'([^']+)'/g)]
+      .map((match) => (match[1] ?? match[2]).trim())
+      .filter(Boolean);
+    if (quoted.length > 0) {
+      members.push(...quoted);
+      continue;
+    }
+    if (/[=[\]]/.test(line)) continue;
+    const plain = line.replace(/,$/, "").trim();
+    if (plain) members.push(plain);
+  }
+  return [...new Set(members)];
+}
+
+/** Sets the selected project path from pasted workspace members (#454). */
+export function populateProjectPathFromMembers(
+  options: CommandOptions,
+  pasted: string,
+  index = 0,
+): CommandOptions {
+  const members = parseWorkspaceMembers(pasted);
+  if (index < 0 || index >= members.length) return options;
+  return { ...options, path: members[index] };
+}
+
+export interface CoverageTroubleshootingEntry {
+  id: string;
+  symptoms: readonly string[];
+  check: string;
+  command: string;
+}
+
+/** Distinct local checks for missing-project and missing-tool symptoms (#456). */
+export const coverageTroubleshootingLookup: readonly CoverageTroubleshootingEntry[] = [
+  {
+    id: "missing-project",
+    symptoms: ["could not find cargo.toml", "no cargo.toml", "project not found", "missing project"],
+    check: "Confirm the selected path contains the Cargo.toml of the contract crate (a path with spaces must be quoted).",
+    command: 'ls -la "<project path>/Cargo.toml"',
+  },
+  {
+    id: "missing-cli",
+    symptoms: ["soroban-testkit: command not found", "soroban-testkit not found"],
+    check: "Confirm the soroban-testkit binary resolves on your PATH.",
+    command: "command -v soroban-testkit && soroban-testkit --help",
+  },
+  {
+    id: "missing-tool",
+    symptoms: ["cargo-llvm-cov", "llvm-cov not found", "no such command: `llvm-cov`"],
+    check: "Confirm the cargo-llvm-cov wrapper is installed and resolves.",
+    command: "cargo llvm-cov --version",
+  },
+];
+
+/** Returns the lookup entries whose symptom text matches the reported problem (#456). */
+export function lookupCoverageTroubleshooting(symptom: string): CoverageTroubleshootingEntry[] {
+  const query = symptom.trim().toLowerCase();
+  if (!query) return [];
+  return coverageTroubleshootingLookup.filter((entry) =>
+    entry.symptoms.some((text) => query.includes(text)),
+  );
+}
