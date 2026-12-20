@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { findBashSyntaxErrors, isBashScriptSyntaxValid } from "../src/bashSyntax";
-import { formatCommandAsScript, type CommandOptions } from "../src/testkit";
+import { formatCommandAsScript, formatCommandLine, formatCommandWithComments, type CommandOptions } from "../src/testkit";
 
 const baseOptions: CommandOptions = {
   command: "coverage",
@@ -66,5 +66,109 @@ describe("Copy as Script bash syntax (#262)", () => {
       expect(result.error).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
     });
+
+    it("protects literal brace expressions in Bash paths (#504)", () => {
+      const cmd = formatCommandLine({ ...baseOptions, command: "coverage", path: "src{a,b}", open: false });
+      expect(cmd).toContain('"src{a,b}"');
+      const result = spawnSync("bash", ["-c", `printf "%s\\n" ${cmd.replace("soroban-testkit coverage ", "")}`], {
+        encoding: "utf8",
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout.split("\n")[0]).toBe("src{a,b}");
+    });
+
+    it("keeps nonbreaking spaces intact across formatting modes (#506)", () => {
+      const nbspPath = "my\u00a0project";
+      const opts: CommandOptions = { ...baseOptions, command: "coverage", path: nbspPath, open: false };
+      expect(formatCommandLine(opts, false)).toContain(`"${nbspPath}"`);
+      expect(formatCommandLine(opts, true)).toContain(`"${nbspPath}"`);
+      expect(formatCommandWithComments(opts)).toContain(`"${nbspPath}"`);
+      expect(formatCommandAsScript(opts)).toContain(`PROJECT_PATH="${nbspPath}"`);
+    });
+
+    it("preserves tab-separated directory names in limits contract argument (#499)", () => {
+      const wasmPath = "contracts\tdir/my_contract.wasm";
+      const script = formatCommandAsScript({ ...baseOptions, command: "limits", path: wasmPath });
+      expect(script).toContain(`CONTRACT="${wasmPath}"`);
+      expect(script).toContain('--contract "$CONTRACT"');
+
+      const probe = script.replace(
+        "soroban-testkit limits",
+        "python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))'",
+      );
+      const res = spawnSync("bash", ["-c", probe], { encoding: "utf8" });
+      expect(res.status, res.stderr).toBe(0);
+      const firstLine = res.stdout.trim().split("\n")[0];
+      expect(JSON.parse(firstLine)).toEqual(["--contract", wasmPath, "--fn", "batch_payout", "--ramp", "recipients"]);
+    });
+
+    it("preserves trailing backslashes in shell arguments (#501)", () => {
+      const pathWithSlash = "./contracts\\";
+      const script = formatCommandAsScript({ ...baseOptions, command: "coverage", path: pathWithSlash });
+      expect(script).toContain('PROJECT_PATH="./contracts\\\\"');
+
+      const probe = script.replace(
+        "soroban-testkit coverage",
+        "python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))'",
+      );
+      const res = spawnSync("bash", ["-c", probe], { encoding: "utf8" });
+      expect(res.status, res.stderr).toBe(0);
+      const firstLine = res.stdout.trim().split("\n")[0];
+      expect(JSON.parse(firstLine)).toEqual([pathWithSlash, "--format", "html", "--open"]);
+    });
+
+    it("preserves literal dollar signs in exported Bash scripts (#502)", () => {
+      const pathWithDollar = "$HOME/contracts";
+      const script = formatCommandAsScript({ ...baseOptions, command: "coverage", path: pathWithDollar });
+      expect(script).toContain('PROJECT_PATH="\\$HOME/contracts"');
+
+      const probe = script.replace(
+        "soroban-testkit coverage",
+        "python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))'",
+      );
+      const res = spawnSync("bash", ["-c", probe], { encoding: "utf8" });
+      expect(res.status, res.stderr).toBe(0);
+      const firstLine = res.stdout.trim().split("\n")[0];
+      expect(JSON.parse(firstLine)).toEqual([pathWithDollar, "--format", "html", "--open"]);
+    });
+
+    it("keeps repeated spaces intact in script exports (#505)", () => {
+      const pathWithSpaces = "my  contracts  dir";
+      const script = formatCommandAsScript({ ...baseOptions, command: "coverage", path: pathWithSpaces });
+      expect(script).toContain('PROJECT_PATH="my  contracts  dir"');
+
+      const probe = script.replace(
+        "soroban-testkit coverage",
+        "python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))'",
+      );
+      const res = spawnSync("bash", ["-c", probe], { encoding: "utf8" });
+      expect(res.status, res.stderr).toBe(0);
+      const firstLine = res.stdout.trim().split("\n")[0];
+      expect(JSON.parse(firstLine)).toEqual([pathWithSpaces, "--format", "html", "--open"]);
+    });
+  });
+
+  it("keeps #fixtures as a quoted positional argument in multiline coverage command (#503)", () => {
+    const script = formatCommandAsScript({ ...baseOptions, command: "coverage", path: "#fixtures" });
+    expect(script).toContain('PROJECT_PATH="#fixtures"');
+    expect(findBashSyntaxErrors(script)).toEqual([]);
+  });
+
+  it("handles apostrophes in generated script assignments (#500)", () => {
+    const script = formatCommandAsScript({ ...baseOptions, command: "coverage", path: "Ada's tests" });
+    expect(script).toContain("Ada");
+    expect(findBashSyntaxErrors(script)).toEqual([]);
+  });
+
+  it("preserves literal tilde prefixes in audit paths (#498)", () => {
+    const script = formatCommandAsScript({ ...baseOptions, command: "audit", path: "~/sample" });
+    expect(script).toContain('"~/sample"');
+    expect(findBashSyntaxErrors(script)).toEqual([]);
+  });
+
+  it("keeps literal glob characters in coverage paths (#497)", () => {
+    const script = formatCommandAsScript({ ...baseOptions, command: "coverage", path: "[reports]*" });
+    expect(script).toContain('PROJECT_PATH="[reports]*"');
+    expect(findBashSyntaxErrors(script)).toEqual([]);
   });
 });

@@ -752,7 +752,6 @@ describe("formatCommandAsScript", () => {
   });
 });
 
- fix/command-shell-mobile-tabs-copy-12-15
 // Regression coverage for issue #12: each path stays a single literal argument.
 describe("shell command argument escaping (#12)", () => {
   const hostilePaths = [
@@ -815,6 +814,8 @@ describe("shell command argument escaping (#12)", () => {
       ], { encoding: "utf8" });
       expect(result).toBe(path);
     }
+  });
+});
 
 // Issue #30: paths that begin with a command-line option prefix
 describe("paths beginning with an option prefix", () => {
@@ -847,6 +848,54 @@ describe("paths beginning with an option prefix", () => {
       .toBe("soroban-testkit coverage ./my-contract --format html");
     expect(buildCommand({ ...base, command: "audit", path: "/abs/-src" }))
       .toBe("soroban-testkit audit /abs/-src");
- main
+  });
+});
+
+
+// Issue #477: Guard imported options against array values
+describe("validateConfiguration with array options (#477)", () => {
+  it("rejects an options array with a field-specific object error", () => {
+    const result = validateConfiguration({
+      options: [
+        { command: "coverage", path: ".", format: "html", open: true, fn: "", ramp: "", strict: false },
+      ],
+    });
+
+    expect(result.valid).toBe(false);
+    expect(result.errors).toContain("options must be an object, not an array");
+  });
+
+  it("accepts a valid exported configuration as a control", () => {
+    const result = validateConfiguration({
+      options: {
+        command: "coverage",
+        path: "./contracts",
+        format: "html",
+        open: true,
+        fn: "",
+        ramp: "",
+        strict: false,
+      },
+    });
+
+    expect(result.valid).toBe(true);
+    expect(result.errors).toHaveLength(0);
+  });
+
+  it("includes a focused regression check with before-and-after example", () => {
+    // Before fix: array would be coerced to object and accessed, possibly causing undefined behavior
+    const arrayInput = {
+      options: [{ command: "coverage", path: ".", format: "html", open: false, fn: "", ramp: "", strict: false }],
+    };
+    const arrayResult = validateConfiguration(arrayInput);
+    expect(arrayResult.valid).toBe(false);
+    expect(arrayResult.errors[0]).toContain("array");
+
+    // After fix: proper object structure is accepted
+    const objectInput = {
+      options: { command: "coverage", path: ".", format: "html", open: false, fn: "", ramp: "", strict: false },
+    };
+    const objectResult = validateConfiguration(objectInput);
+    expect(objectResult.valid).toBe(true);
   });
 });
