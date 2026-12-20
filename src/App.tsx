@@ -1039,6 +1039,28 @@ export default function App() {
   });
   // Issue #143: Command history for restore functionality
   const [commandHistory, setCommandHistory] = useState<CommandOptions[]>([]);
+  const [savedPresets, setSavedPresets] = useState<SavedPreset[]>(() => configPresets.map((preset) => ({ ...preset, savedAt: new Date().toISOString() })));
+  const savedPresetsRef = useRef(savedPresets);
+  useEffect(() => {
+    savedPresetsRef.current = savedPresets;
+  }, [savedPresets]);
+  const draftVersionRef = useRef(0);
+  const markDraftEdited = useCallback(() => {
+    draftVersionRef.current += 1;
+  }, []);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [importStatus, setImportStatus] = useState("");
+  const [importError, setImportError] = useState("");
+  const [isImporting, setIsImporting] = useState(false);
+  const [pendingOverwriteImport, setPendingOverwriteImport] = useState<{
+    presets: SavedPreset[];
+    fileName: string;
+  } | null>(null);
+  const importRequestIdRef = useRef(0);
+  const importTriggerRef = useRef<HTMLButtonElement>(null);
+  const copyRequestIdRef = useRef(0);
+  const [copyNotice, setCopyNotice] = useState("");
+  const [selectedPresetNames, setSelectedPresetNames] = useState<string[]>([]);
   const [moduleFilter, setModuleFilter] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<ModuleCategory | null>(null);
   const [selectedModule, setSelectedModule] = useState<string | null>(null);
@@ -1238,13 +1260,15 @@ export default function App() {
   // #20 — announce which command is now active so screen-reader users hear the
   // switch instead of relying on the button label or a silent input reset.
   const changeCommand = (next: CommandName) => {
+    markDraftEdited();
     setCommand(next);
     setOpenFlagExplanation(null);
+    setCopyNotice("");
     resetForCommandChange();
     setAnnouncement(`Active command: ${next}`);
   };
 
-  const applyPreset = (preset: SavedPreset) => {
+  const applyPreset = (preset: SavedPreset, { silent = false }: { silent?: boolean } = {}) => {
     const values = restorePreset(preset);
     if (values.command) setCommand(values.command);
     if (values.path !== undefined) setPath(values.path);
@@ -1253,7 +1277,9 @@ export default function App() {
     if (values.fn !== undefined) setFn(values.fn);
     if (values.ramp !== undefined) setRamp(values.ramp);
     if (values.strict !== undefined) setStrict(values.strict);
-    announce(`Preset ${preset.name} applied`);
+    if (!silent) {
+      announce(`Preset ${preset.name} applied`);
+    }
   };
 
   const setPreferredPreset = (preset: SavedPreset) => {
@@ -1298,6 +1324,102 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  const openImportDialog = () => {
+    setImportError("");
+    setPendingOverwriteImport(null);
+    setImportDialogOpen(true);
+  };
+
+  const cancelImport = () => {
+    importRequestIdRef.current += 1;
+    setIsImporting(false);
+    setImportError("");
+    setPendingOverwriteImport(null);
+    setImportDialogOpen(false);
+    setImportStatus("Import cancelled");
+    announce("Import cancelled");
+    importTriggerRef.current?.focus();
+  };
+
+  const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+
+    const requestId = ++importRequestIdRef.current;
+    const startDraftVersion = draftVersionRef.current;
+    setIsImporting(true);
+    setImportError("");
+    setPendingOverwriteImport(null);
+    const readingMessage = `Reading ${file.name}…`;
+    setImportStatus(readingMessage);
+    announce(readingMessage);
+
+    try {
+      const raw = await file.text();
+      if (importRequestIdRef.current !== requestId) return;
+
+      const imported = importPresetBundle(
+        raw,
+        savedPresetsRef.current.map((preset) => preset.name),
+      );
+      if (importRequestIdRef.current !== requestId) return;
+
+      setIsImporting(false);
+      if (draftVersionRef.current !== startDraftVersion && imported.length > 0) {
+        setPendingOverwriteImport({ presets: imported, fileName: file.name });
+        const confirmMessage = `Draft edited while reading ${file.name}; confirm before overwriting`;
+        setImportStatus(confirmMessage);
+        announce(confirmMessage);
+        return;
+      }
+
+      setSavedPresets((current) => [...current, ...imported]);
+      if (imported.length > 0) {
+        applyPreset(imported[0], { silent: true });
+      }
+      setImportDialogOpen(false);
+      const successMessage = `${imported.length} presets imported from ${file.name}`;
+      setImportStatus(successMessage);
+      announce(successMessage);
+    } catch {
+      if (importRequestIdRef.current !== requestId) return;
+      setIsImporting(false);
+      setImportDialogOpen(true);
+      const errorMessage = `Could not import ${file.name}`;
+      setImportError(errorMessage);
+      setImportStatus(errorMessage);
+      announce(errorMessage);
+    }
+  };
+
+  const confirmOverwriteImport = () => {
+    if (!pendingOverwriteImport) return;
+    const { presets, fileName } = pendingOverwriteImport;
+    setSavedPresets((current) => [...current, ...presets]);
+    if (presets.length > 0) {
+      applyPreset(presets[0], { silent: true });
+    }
+    setPendingOverwriteImport(null);
+    setImportDialogOpen(false);
+    const message = `Imported configuration from ${fileName} applied`;
+    setImportStatus(message);
+    announce(message);
+    importTriggerRef.current?.focus();
+  };
+
+  const keepEditedDraftImport = () => {
+    if (!pendingOverwriteImport) return;
+    const { presets, fileName } = pendingOverwriteImport;
+    setSavedPresets((current) => [...current, ...presets]);
+    setPendingOverwriteImport(null);
+    setImportDialogOpen(false);
+    const message = `Kept edited draft; presets from ${fileName} saved without overwriting`;
+    setImportStatus(message);
+    announce(message);
+    importTriggerRef.current?.focus();
+  };
   const effectivePath = useMemo(
     () => (command === "audit" ? toRepoRelativePath(path, repoRoot) : path),
     [command, path, repoRoot]
@@ -1537,18 +1659,31 @@ export default function App() {
     node.focus();
   };
 
-  const copy = async () => {
-    const requested = generated;
+  const copy = async (validatedPayload?: string) => {
+    const requested = validatedPayload ?? generated;
+    const requestId = ++copyRequestIdRef.current;
+    setCopyNotice("");
     try {
       await copyToClipboard(requested);
-      if (generatedRef.current !== requested) return;
+      if (copyRequestIdRef.current !== requestId) return;
+      if (generatedRef.current !== requested) {
+        const message = "Draft changed during copy; only the validated command was copied";
+        setCopyNotice(message);
+        announce(message);
+        return;
+      }
       saveToHistory(); // Save to history when copying
       showFeedback("Command copied to clipboard", () => setCopied(true));
     } catch {
+      if (copyRequestIdRef.current !== requestId) return;
       if (generatedRef.current === requested) {
         // Issue #34 — the command stays selectable so it can still be copied.
         selectCommandOutput();
         showFailure();
+      } else {
+        const message = "Draft changed; copy of previous command failed";
+        setCopyNotice(message);
+        announce(message);
       }
     }
   };
@@ -1898,7 +2033,8 @@ export default function App() {
       }
     }
     setCopyValidationError("");
-    await copy();
+    const validatedPayload = generated;
+    await copy(validatedPayload);
   };
 
   const fieldClasses = "field-input";
@@ -3192,6 +3328,40 @@ export default function App() {
               </button>
             </div>
           )}
+          <section className="preset-panel" aria-labelledby="preset-heading">
+            <div className="preset-panel-header">
+              <div><h3 id="preset-heading">Project presets</h3><p>Restore a saved configuration or reorder your workflow presets.</p></div>
+              <div className="preset-panel-actions">
+                <button type="button" className="button secondary" ref={importTriggerRef} onClick={openImportDialog}>Import bundle</button>
+                <button type="button" className="button secondary" onClick={exportSelectedPresets}>Export selected</button>
+              </div>
+            </div>
+            {importStatus && (
+              <p className="preset-import-status" data-testid="preset-import-status">
+                {importStatus}
+              </p>
+            )}
+            <ol className="preset-list">
+              {savedPresets.map((preset, index) => {
+                const differs = preset.options.command !== command;
+                const selected = selectedPresetNames.includes(preset.name);
+                const preferred = preset.preferredWorkflow === command;
+                return <li key={preset.name} className={`preset-item${differs ? " preset-differs" : ""}`}>
+                  <label>
+                    <input type="checkbox" checked={selected} onChange={() => setSelectedPresetNames((names) => selected ? names.filter((name) => name !== preset.name) : [...names, preset.name])} />
+                    <span>{preset.name}</span>
+                    {differs && <span className="preset-badge">different workflow</span>}
+                  </label>
+                  <button type="button" className="button secondary" onClick={() => applyPreset(preset)}>Restore</button>
+                  <button type="button" className="button secondary" aria-pressed={preferred} onClick={() => setPreferredPreset(preset)}>
+                    {preferred ? "Preferred" : "Prefer for this workflow"}
+                  </button>
+                  <button type="button" className="icon-button" aria-label={`Move ${preset.name} up`} disabled={index === 0} onClick={() => movePreset(index, -1)}>↑</button>
+                  <button type="button" className="icon-button" aria-label={`Move ${preset.name} down`} disabled={index === savedPresets.length - 1} onClick={() => movePreset(index, 1)}>↓</button>
+                </li>;
+              })}
+            </ol>
+          </section>
 
           <section
             className="summary-card"
@@ -3260,7 +3430,7 @@ export default function App() {
                 ref={pathInputRef}
                 value={path}
                 placeholder={pathPlaceholder}
-                onChange={(event) => { setPath(event.target.value); if (event.target.value.trim()) setCopyValidationError(""); }}
+                onChange={(event) => { markDraftEdited(); setPath(event.target.value); if (event.target.value.trim()) setCopyValidationError(""); }}
                 aria-label="Project or contract path"
                 aria-required="true"
                 aria-invalid={Boolean(validationError) || undefined}
@@ -3270,7 +3440,7 @@ export default function App() {
                 <button
                   type="button"
                   className="clear-field-button"
-                  onClick={() => { setPath(""); pathInputRef.current?.focus(); }}
+                  onClick={() => { markDraftEdited(); setPath(""); pathInputRef.current?.focus(); }}
                   aria-label="Clear project or contract path"
                 >
                   Clear
@@ -3336,7 +3506,7 @@ export default function App() {
                         name="coverage-report-format"
                         value={value}
                         checked={format === value}
-                        onChange={() => setFormat(value)}
+                        onChange={() => { markDraftEdited(); setFormat(value); }}
                         aria-describedby="format-help"
                       />
                       <span>{value}</span>
@@ -3351,7 +3521,7 @@ export default function App() {
                     type="checkbox"
                     checked={format === "html" && open}
                     disabled={format !== "html"}
-                    onChange={(event) => setOpen(event.target.checked)}
+                    onChange={(event) => { markDraftEdited(); setOpen(event.target.checked); }}
                     aria-describedby="open-help"
                   />
                   <span>Open report when complete</span>
@@ -3387,7 +3557,7 @@ export default function App() {
                     id="limits-fn-input"
                     ref={fnInputRef}
                     value={fn}
-                    onChange={(event) => { setFn(event.target.value); if (event.target.value.trim()) setCopyValidationError(""); }}
+                    onChange={(event) => { markDraftEdited(); setFn(event.target.value); if (event.target.value.trim()) setCopyValidationError(""); }}
                     aria-label="Function"
                     aria-required="true"
                     aria-invalid={validationError === FN_REQUIRED_MESSAGE || undefined}
@@ -3397,7 +3567,7 @@ export default function App() {
                     <button
                       type="button"
                       className="clear-field-button"
-                      onClick={() => { setFn(""); fnInputRef.current?.focus(); }}
+                      onClick={() => { markDraftEdited(); setFn(""); fnInputRef.current?.focus(); }}
                       aria-label="Clear function"
                     >
                       Clear
@@ -3423,7 +3593,7 @@ export default function App() {
                     id="limits-ramp-input"
                     ref={rampInputRef}
                     value={ramp}
-                    onChange={(event) => { setRamp(event.target.value); if (event.target.value.trim()) setCopyValidationError(""); }}
+                    onChange={(event) => { markDraftEdited(); setRamp(event.target.value); if (event.target.value.trim()) setCopyValidationError(""); }}
                     aria-label="Ramp parameter"
                     aria-required="true"
                     aria-invalid={validationError === RAMP_REQUIRED_MESSAGE || undefined}
@@ -3433,7 +3603,7 @@ export default function App() {
                     <button
                       type="button"
                       className="clear-field-button"
-                      onClick={() => { setRamp(""); rampInputRef.current?.focus(); }}
+                      onClick={() => { markDraftEdited(); setRamp(""); rampInputRef.current?.focus(); }}
                       aria-label="Clear ramp parameter"
                     >
                       Clear
@@ -3444,6 +3614,21 @@ export default function App() {
             </div>
           )}
           {command === "audit" && (
+            <label className="check">
+              <span className="check-content">
+                {/* #100 — inline help text for strict checkbox */}
+                <input type="checkbox" checked={strict} onChange={(event) => { markDraftEdited(); setStrict(event.target.checked); }} aria-label="Fail on warnings (Audit strict mode)" aria-describedby="strict-help" />
+                <span>Fail on warnings</span>
+              </span>
+              {renderFlagExplanation(
+                "audit.strict",
+                <span className="badge badge-optional">Optional</span>,
+                "audit strict",
+              )}
+              <div id="strict-help" className="field-help">
+                When enabled, the audit command exits with a non-zero status if any warnings are found.
+              </div>
+            </label>
             <>
               <label>
                 <div className="field-header">
@@ -3495,7 +3680,7 @@ export default function App() {
             <div id="shell-help" className="field-help">
               Adjusts quoting and syntax so the generated command is valid for your shell.
             </div>
-            <select value={shell} onChange={(event) => setShell(event.target.value as typeof shell)} aria-describedby="shell-help">
+            <select value={shell} onChange={(event) => { markDraftEdited(); setShell(event.target.value as typeof shell); }} aria-describedby="shell-help">
               <option value="bash">Bash</option>
               <option value="zsh">Zsh</option>
               <option value="fish">Fish</option>
@@ -3629,6 +3814,12 @@ export default function App() {
               ) : (
                 validationError
               )}
+            </p>
+          )}
+
+          {copyNotice && (
+            <p className="copy-notice" data-testid="copy-notice">
+              {copyNotice}
             </p>
           )}
 
@@ -5208,6 +5399,49 @@ soroban-testkit = "0.2.0"`}</code>
             <button type="button" className="button primary" onClick={() => setReleaseNotesOpen(false)} autoFocus>
               Close
             </button>
+          </div>
+        </div>
+      )}
+
+      {importDialogOpen && (
+        <div className="a11y-overlay" role="dialog" aria-modal="true" aria-labelledby="import-dialog-title" onClick={cancelImport}>
+          <div className="a11y-dialog" onClick={(e) => e.stopPropagation()}>
+            <h3 id="import-dialog-title">Import configuration bundle</h3>
+            <label className="preset-import">
+              Configuration file
+              <input type="file" accept="application/json,.json" onChange={handleImportFileChange} />
+            </label>
+            {isImporting && (
+              <p className="import-dialog-status" data-testid="import-dialog-status">
+                {importStatus}
+              </p>
+            )}
+            {importError && (
+              <p className="copy-error" role="alert" data-testid="import-dialog-error">
+                {importError}
+              </p>
+            )}
+            {pendingOverwriteImport && (
+              <div className="import-confirm-box" data-testid="import-overwrite-prompt">
+                <p>
+                  Draft fields were edited while reading <code>{pendingOverwriteImport.fileName}</code>.
+                  Overwrite your edited draft with the imported configuration?
+                </p>
+                <div className="import-confirm-actions">
+                  <button type="button" className="button primary" onClick={confirmOverwriteImport}>
+                    Overwrite draft
+                  </button>
+                  <button type="button" className="button secondary" onClick={keepEditedDraftImport}>
+                    Keep current draft
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="import-dialog-actions">
+              <button type="button" className="button secondary" onClick={cancelImport}>
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}
