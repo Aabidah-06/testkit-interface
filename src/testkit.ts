@@ -45,6 +45,57 @@ export interface SavedPreset {
 }
 
 export const INSTALL_PROGRESS_STORAGE_KEY = "testkit.installation-progress";
+export const LOCAL_PRESETS_STORAGE_KEY = "testkit.local-presets";
+
+export function loadLocalPresets(raw: string | null): SavedPreset[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SavedPreset =>
+        Boolean(item && typeof item === "object" && typeof (item as SavedPreset).name === "string" && (item as SavedPreset).options && typeof (item as SavedPreset).options === "object"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveNamedPreset(
+  presets: readonly SavedPreset[],
+  name: string,
+  options: Partial<CommandOptions>,
+): SavedPreset[] {
+  const trimmed = name.trim();
+  if (!trimmed) return [...presets];
+  const entry: SavedPreset = {
+    name: trimmed,
+    options: { ...options },
+    savedAt: new Date().toISOString(),
+  };
+  const idx = presets.findIndex((p) => p.name === trimmed);
+  if (idx >= 0) {
+    return presets.map((p, i) => (i === idx ? entry : p));
+  }
+  return [...presets, entry];
+}
+
+export function duplicatePreset(presets: readonly SavedPreset[], source: SavedPreset): SavedPreset[] {
+  const names = new Set(presets.map((p) => p.name));
+  let candidate = `${source.name} (copy)`;
+  let index = 2;
+  while (names.has(candidate)) {
+    candidate = `${source.name} (copy ${index++})`;
+  }
+  return [
+    ...presets,
+    {
+      name: candidate,
+      options: { ...source.options },
+      savedAt: new Date().toISOString(),
+    },
+  ];
+}
 
 export function installationStepId(title: string): string {
   return `install-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}`;
@@ -72,6 +123,44 @@ export interface PresetBundle {
 
 export function restorePreset(preset: SavedPreset): Partial<CommandOptions> {
   return { ...preset.options };
+}
+
+export interface PresetOverrideField {
+  key: keyof CommandOptions;
+  from: string;
+  to: string;
+}
+
+export function diffPresetOverrides(
+  current: Partial<CommandOptions>,
+  preset: SavedPreset,
+): PresetOverrideField[] {
+  const keys: (keyof CommandOptions)[] = ["command", "path", "format", "open", "fn", "ramp", "strict"];
+  const diffs: PresetOverrideField[] = [];
+  for (const key of keys) {
+    const nextVal = preset.options[key];
+    if (nextVal !== undefined && nextVal !== current[key]) {
+      diffs.push({
+        key,
+        from: String(current[key] ?? ""),
+        to: String(nextVal),
+      });
+    }
+  }
+  return diffs;
+}
+
+export function filterPresetsByQuery(
+  presets: readonly SavedPreset[],
+  query: string,
+): SavedPreset[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...presets];
+  return presets.filter((preset) => {
+    const nameMatch = preset.name.toLowerCase().includes(q);
+    const pathMatch = (preset.options.path ?? "").toLowerCase().includes(q);
+    return nameMatch || pathMatch;
+  });
 }
 
 export function exportPresetBundle(presets: SavedPreset[]): string {
@@ -199,6 +288,7 @@ export function quoteShellArg(
   return "'" + value.replace(/'/g, "'\"'\"'") + "'";
 }
 const quote = (value: string, options: CommandOptions) =>
+  quoteShellArg(protectOptionPrefix(value), options.shell);
   quoteShellArg(value, options.shell);
 
 /**
@@ -277,6 +367,7 @@ export function buildCommand(options: CommandOptions): string {
     }
     return [
       "soroban-testkit coverage",
+      options.path && quote(options.path, options),
       hasPath(options.path) ? quotePath(options.path, options) : "",
       ...buildOptionalArgs(options),
     ]
@@ -288,6 +379,7 @@ export function buildCommand(options: CommandOptions): string {
     return [
       "soroban-testkit limits",
       "--contract",
+      quote(options.path || fallbackValues.limitsContract, options),
       quotePath(hasPath(options.path) ? options.path : fallbackValues.limitsContract, options),
       "--fn",
       quote(options.fn || fallbackValues.limitsFunction, options),
@@ -298,6 +390,7 @@ export function buildCommand(options: CommandOptions): string {
 
   return [
     "soroban-testkit audit",
+    quote(options.path || fallbackValues.auditPath, options),
     quotePath(hasPath(options.path) ? options.path : fallbackValues.auditPath, options),
     ...buildOptionalArgs(options),
   ]
@@ -315,6 +408,7 @@ export function formatCommandLine(
 
   if (options.command === "coverage") {
     const args: string[] = [];
+    if (options.path) args.push(quote(options.path, options));
     if (hasPath(options.path)) args.push(quotePath(options.path, options));
     args.push(...buildOptionalArgs(options));
 
@@ -342,6 +436,7 @@ export function formatCommandLine(
   }
 
   // audit
+  const auditPath = quote(options.path || fallbackValues.auditPath, options);
   const auditPath = quotePath(hasPath(options.path) ? options.path : fallbackValues.auditPath, options);
   const auditArgs = buildOptionalArgs(options).map((arg) => `  ${arg}`);
 
@@ -377,6 +472,60 @@ export function formatCommandWithComments(options: CommandOptions): string {
             ...(options.strict ? ["# Fail on warnings"] : []),
           ];
   return [...comments, formatCommandLine(options, true)].join("\n");
+}
+
+// Issue #145: Format command as a reusable Bash script.
+// The script has a Bash shebang regardless of the interactive shell selector.
+export function formatCommandAsScript(options: CommandOptions): string {
+  const lines = [
+    "#!/usr/bin/env bash",
+    "",
+    "# Soroban Testkit command script",
+    `# Generated: ${new Date().toISOString()}`,
+    `# Workflow: ${options.command}`,
+    "",
+    "set -e  # Exit on error",
+    "",
+  ];
+
+  const assignment = (value: string) => quoteShellArg(value, "bash", true);
+  const addCommand = (name: string, args: string[]) => {
+    if (args.length === 0) {
+      lines.push(`soroban-testkit ${name}`);
+    } else {
+      lines.push(`soroban-testkit ${name} \\`);
+      args.forEach((arg, index) => {
+        lines.push(`  ${arg}${index < args.length - 1 ? " \\" : ""}`);
+      });
+    }
+  };
+
+  if (options.command === "coverage") {
+    lines.push("# Coverage workflow configuration");
+    lines.push(`PROJECT_PATH=${assignment(options.path || ".")}`);
+    lines.push(`FORMAT=${assignment(options.format)}`);
+    lines.push(`OPEN_REPORT=${options.open ? "true" : "false"}`);
+    lines.push("");
+    lines.push("# Generate coverage report");
+    addCommand("coverage", ['"$PROJECT_PATH"', ...buildOptionalArgs(options)]);
+  } else if (options.command === "limits") {
+    lines.push("# Resource limits configuration");
+    lines.push(`CONTRACT=${assignment(options.path || fallbackValues.limitsContract)}`);
+    lines.push(`FUNCTION=${assignment(options.fn || fallbackValues.limitsFunction)}`);
+    lines.push(`RAMP_PARAM=${assignment(options.ramp || fallbackValues.limitsRamp)}`);
+    lines.push("");
+    lines.push("# Run resource limits test");
+    addCommand("limits", ['--contract "$CONTRACT"', '--fn "$FUNCTION"', '--ramp "$RAMP_PARAM"']);
+  } else {
+    lines.push("# Audit workflow configuration");
+    lines.push(`SOURCE_PATH=${assignment(options.path || fallbackValues.auditPath)}`);
+    lines.push(`STRICT_MODE=${options.strict ? "true" : "false"}`);
+    lines.push("");
+    lines.push("# Run security audit");
+    addCommand("audit", ['"$SOURCE_PATH"', ...buildOptionalArgs(options)]);
+  }
+
+  lines.push("", 'echo "Command completed successfully"');
   const comments: string[] = [];
 
   if (options.command === "coverage") {
