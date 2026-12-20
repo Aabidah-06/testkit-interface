@@ -4,6 +4,7 @@ import {
   formatCommandLine,
   formatCommandWithComments,
   formatCommandAsScript,
+  toRepoRelativePath,
   flagExplanations,
   modules,
   moduleCategories,
@@ -27,6 +28,9 @@ import {
   installationStepId,
   INSTALL_PROGRESS_STORAGE_KEY,
   loadInstallationProgress,
+  auditSourceTreeExample,
+  auditOutputTriageGuide,
+  generateAuditRerunNote,
 } from "./testkit";
 import { copyToClipboard } from "./clipboard";
 import { CORE_REPO_URL, INSTALL_GUIDE_URL, INTERFACE_REPO_URL } from "./links";
@@ -41,9 +45,11 @@ const navSections = [
   { id: "limits-reference", label: "Limits reference" },
 ] as const;
 const navSectionIds = navSections.map((section) => section.id);
+ fix/command-shell-mobile-tabs-copy-12-15
 const commandNames = ["coverage", "limits", "audit"] as const;
 
 const COPY_COMMENTS_PREFERENCE_KEY = "testkit.copy-with-comments";
+ main
 
 // Which CLI workflows are most useful for each module (#130). Keyed by module
 // name so adding a module without a mapping fails type-checking.
@@ -185,15 +191,6 @@ const eventsFailureModes = [
       "The contract invocation panicked before publishing, or EventLog::capture was called on a different TestEnv instance than the contract client.",
   },
 ] as const;
-
-const eventIsolationExample = `let first = EventLog::capture(&env, || {
-    first_client.deposit(&sender, &250);
-});
-let second = EventLog::capture(&env, || {
-    second_client.deposit(&sender, &500);
-});
-first.for_contract(&first_id).assert_count(1);
-second.for_contract(&second_id).assert_count(1);`;
 
 const eventScenarioExamples = [
   {
@@ -861,7 +858,7 @@ function useCopyFeedback() {
   const [copiedCommentsMode, setCopiedCommentsMode] = useState<"with" | "without" | null>(null);
   const [copiedAsScript, setCopiedAsScript] = useState(false);
   const [copiedStep, setCopiedStep] = useState<number | null>(null);
-  const [copiedModuleExample, setCopiedModuleExample] = useState<string | null>(null);
+  const [copiedModuleExamples, setCopiedModuleExamples] = useState<Set<string>>(new Set());
   const [announcement, setAnnouncement] = useState("");
   const [validationError, setValidationError] = useState("");
   const feedbackTimers = useRef<number[]>([]);
@@ -878,7 +875,7 @@ function useCopyFeedback() {
     setCopiedCommentsMode(null);
     setCopiedAsScript(false);
     setCopiedStep(null);
-    setCopiedModuleExample(null);
+    setCopiedModuleExamples(new Set());
     setAnnouncement("");
   }, []);
 
@@ -888,7 +885,7 @@ function useCopyFeedback() {
     setCopiedCommentsMode(null);
     setCopiedAsScript(false);
     setCopiedStep(null);
-    setCopiedModuleExample(null);
+    setCopiedModuleExamples(new Set());
   }, [clearFeedbackTimers]);
 
   const announce = useCallback((message: string, duration = COPY_FEEDBACK_MS) => {
@@ -956,7 +953,7 @@ function useCopyFeedback() {
     copiedCommentsMode,
     copiedAsScript,
     copiedStep,
-    copiedModuleExample,
+    copiedModuleExamples,
     announcement,
     validationError,
     showFeedback,
@@ -969,14 +966,31 @@ function useCopyFeedback() {
     setCopiedCommentsMode,
     setCopiedAsScript,
     setCopiedStep,
-    setCopiedModuleExample,
+    setCopiedModuleExamples,
     setAnnouncement,
     setValidationError,
   };
 }
 
 export default function App() {
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [themeMode, setThemeMode] = useState<"system" | "dark" | "light">("system");
+  const [systemTheme, setSystemTheme] = useState<"dark" | "light">(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return "dark";
+    return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  });
+  const theme = themeMode === "system" ? systemTheme : themeMode;
+
+  useEffect(() => {
+    if (themeMode !== "system" || typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const update = () => setSystemTheme(mq.matches ? "light" : "dark");
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, [themeMode]);
+  const [outputFontScale, setOutputFontScale] = useState<number>(1);
   const [command, setCommand] = useState<CommandName>("coverage");
   const [path, setPath] = useState(".");
   const [format, setFormat] = useState<"html" | "lcov" | "text">("html");
@@ -990,7 +1004,7 @@ export default function App() {
   const {
     copied,
     copiedStep,
-    copiedModuleExample,
+    copiedModuleExamples,
     copiedCommentsMode,
     copiedAsScript,
     announcement,
@@ -1005,7 +1019,7 @@ export default function App() {
     setCopiedCommentsMode,
     setCopiedAsScript,
     setCopiedStep,
-    setCopiedModuleExample,
+    setCopiedModuleExamples,
     setAnnouncement,
     setValidationError,
   } = useCopyFeedback();
@@ -1053,11 +1067,13 @@ export default function App() {
   const moduleSearchRef = useRef<HTMLInputElement>(null);
   // #101 — focus the command section heading after a mode switch
   const commandHeadingRef = useRef<HTMLHeadingElement>(null);
+ fix/command-shell-mobile-tabs-copy-12-15
   const commandKeyboardSelectionRef = useRef(false);
 
   // Stable focus targets when the history panel or its controls unmount (#343).
   const historyToggleRef = useRef<HTMLButtonElement>(null);
   const copyButtonRef = useRef<HTMLButtonElement>(null);
+ main
 
   // #567 — the Clear button unmounts as soon as the filter is empty, which
   // would drop keyboard focus to <body>. Clear only the search text (unlike
@@ -1094,12 +1110,6 @@ export default function App() {
   }, [auditGuideOpen]);
   const [checkedPrerequisites, setCheckedPrerequisites] = useState<Record<string, boolean>>({});
   const [installFaqOpen, setInstallFaqOpen] = useState(false);
-  const [hostPlatform, setHostPlatform] = useState<HostPlatform>("linux");
-  const installStepIds = useMemo(() => installationSteps.map((step) => installationStepId(step.title)), []);
-  const [installationProgress, setInstallationProgress] = useState<Record<string, boolean>>(() => {
-    try { return loadInstallationProgress(window.localStorage.getItem(INSTALL_PROGRESS_STORAGE_KEY), installStepIds); } catch { return {}; }
-  });
-  const [compatibilityWorkflow, setCompatibilityWorkflow] = useState<CommandName | "all">("all");
   const [auditWarningsGuideOpen, setAuditWarningsGuideOpen] = useState(false);
   const [limitsInterpretationGuideOpen, setLimitsInterpretationGuideOpen] = useState(false);
   // Issue #85: Prerequisites checklist for limits workflow
@@ -1169,6 +1179,8 @@ export default function App() {
   const [limitsOutputFocusRequest, setLimitsOutputFocusRequest] = useState(0);
   // #356 — incremented when the "jump to Coverage output" shortcut is pressed
   const [coverageOutputFocusRequest, setCoverageOutputFocusRequest] = useState(0);
+  // #475 — optional repository root for previewing root-relative Audit paths
+  const [repoRoot, setRepoRoot] = useState("");
   
   // Prevent unused variable warnings
   void _featureMatrixOpen;
@@ -1405,11 +1417,15 @@ export default function App() {
     announce(message);
     importTriggerRef.current?.focus();
   };
+  const effectivePath = useMemo(
+    () => (command === "audit" ? toRepoRelativePath(path, repoRoot) : path),
+    [command, path, repoRoot]
+  );
 
   const options = useMemo<CommandOptions>(
     () => ({
       command,
-      path,
+      path: effectivePath,
       format,
       open,
       fn,
@@ -1419,7 +1435,7 @@ export default function App() {
       optionalArgOrder:
         command === "coverage" ? coverageOrder : command === "audit" ? ["strict"] : undefined,
     }),
-    [command, path, format, open, fn, ramp, strict, shell, coverageOrder]
+    [command, effectivePath, format, open, fn, ramp, strict, shell, coverageOrder]
   );
 
   const generated = useMemo(() => buildCommand(options), [options]);
@@ -1670,17 +1686,22 @@ export default function App() {
   };
 
   const toggleTheme = () => {
-    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+    setThemeMode((prev) =>
+      prev === "system" ? "dark" : prev === "dark" ? "light" : "system",
+    );
   };
 
   // Issue #144: Copy command with explanatory comments
+  // Issue #492: Keep commented copy status consistent with its payload
   const copyWithComments = async () => {
     const requested = generated;
     const includeCommentsForCopy = includeComments;
     const commandToCopy = includeCommentsForCopy ? formatCommandWithComments(options) : generated;
     try {
       await copyToClipboard(commandToCopy);
+      // Guard: only show feedback if context hasn't changed
       if (generatedRef.current !== requested) return;
+      if (includeComments !== includeCommentsForCopy) return;
       saveToHistory(); // Save to history when copying
       showFeedback(
         includeCommentsForCopy
@@ -1689,7 +1710,9 @@ export default function App() {
         () => setCopiedCommentsMode(includeCommentsForCopy ? "with" : "without"),
       );
     } catch {
-      if (generatedRef.current === requested) showFailure();
+      if (generatedRef.current === requested && includeComments === includeCommentsForCopy) {
+        showFailure();
+      }
     }
   };
 
@@ -1703,50 +1726,52 @@ export default function App() {
   };
 
   // Issue #145: Copy command as reusable shell script
+  // Issue #491: Invalidate script copy feedback when the shell changes
   const copyAsScript = async () => {
     const requested = generated;
+    const requestedShell = shell;
     const script = formatCommandAsScript(options);
     try {
       await copyToClipboard(script);
+      // Guard: only show feedback if context hasn't changed
       if (generatedRef.current !== requested) return;
+      if (shell !== requestedShell) return;
       saveToHistory(); // Save to history when copying
       showFeedback("Shell script copied to clipboard", () => setCopiedAsScript(true));
     } catch {
-      if (generatedRef.current === requested) showFailure();
+      if (generatedRef.current === requested && shell === requestedShell) {
+        showFailure();
+      }
     }
   };
 
+  // Issue #490: Keep step copy feedback tied to its workflow
   const copyStep = async (index: number, stepCommand: string) => {
+    const requestedWorkflow = command;
     try {
       await copyToClipboard(stepCommand);
+      // Guard: only show feedback if workflow hasn't changed
+      if (command !== requestedWorkflow) return;
       showFeedback(
         `Step ${index + 1} command copied to clipboard`,
         () => setCopiedStep(index),
       );
     } catch {
-      showFailure();
+      if (command === requestedWorkflow) {
+        showFailure();
+      }
     }
   };
 
-  const downloadInstallationMarkdown = () => {
-    const blob = new Blob([installationInstructionsMarkdown(hostPlatform)], { type: "text/markdown" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `soroban-testkit-install-${hostPlatform}.md`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    URL.revokeObjectURL(url);
-    announce("Installation instructions downloaded as Markdown", SHORT_FEEDBACK_MS);
-  };
-
+  // Issue #489: Keep module example copy feedback on the right card
   const copyModuleExample = async (moduleName: string, exampleCode: string) => {
     try {
       await copyToClipboard(exampleCode);
+      // Add this module to the set of copied modules
+      setCopiedModuleExamples((prev) => new Set(prev).add(moduleName));
       showFeedback(
         `${moduleName} module Rust example copied to clipboard`,
-        () => setCopiedModuleExample(moduleName),
+        () => {}, // State already set above
       );
     } catch {
       showFailure();
@@ -1769,7 +1794,7 @@ export default function App() {
             aria-label={`Copy ${moduleName} module Rust example`}
             onClick={() => copyModuleExample(moduleName, code)}
           >
-            {copiedModuleExample === moduleName ? "Copied" : "Copy example"}
+            {copiedModuleExamples.has(moduleName) ? "Copied" : "Copy example"}
           </button>
         </div>
         <pre tabIndex={0} aria-label={`${moduleName} module runnable Rust example`}>
@@ -2087,10 +2112,14 @@ export default function App() {
             type="button"
             className="theme-toggle"
             onClick={toggleTheme}
-            aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+            aria-label={`Theme mode: ${themeMode} (${theme}). Activate to switch theme mode`}
           >
-            <span aria-hidden="true">{theme === "dark" ? "☀️" : "🌙"}</span>
-            <span>{theme === "dark" ? "Light" : "Dark"}</span>
+            <span aria-hidden="true">
+              {themeMode === "system" ? "🖥️" : theme === "dark" ? "🌙" : "☀️"}
+            </span>
+            <span>
+              {themeMode === "system" ? "System" : theme === "dark" ? "Dark" : "Light"}
+            </span>
           </button>
         </div>
       </nav>
@@ -2152,54 +2181,14 @@ export default function App() {
             contract tests deterministic and offline.
           </p>
         </header>
-        <aside className="install-guide existing-rust-path" aria-labelledby="existing-rust-heading">
-          <h3 id="existing-rust-heading">Already use Rust?</h3>
-          <p>Skip the toolchain setup and install only the target and Testkit CLI.</p>
-          <ol className="install-steps compact-install-steps">
-            {existingRustInstallationSteps.map((step) => (
-              <li key={step.title} className="install-step">
-                <h4>{step.title}</h4><p>{step.description}</p><code>{step.command}</code>
-              </li>
-            ))}
-          </ol>
-        </aside>
-        <div className="install-platform-controls" aria-labelledby="install-platform-label">
-          <label id="install-platform-label" htmlFor="install-platform">Host platform</label>
-          <select
-            id="install-platform"
-            value={hostPlatform}
-            onChange={(event) => setHostPlatform(event.target.value as HostPlatform)}
-          >
-            <option value="linux">Linux</option>
-            <option value="macos">macOS</option>
-            <option value="windows">Windows</option>
-          </select>
-          <button type="button" className="button secondary" onClick={downloadInstallationMarkdown}>
-            Download Markdown instructions
-          </button>
-        </div>
-        <ol className="install-steps platform-install-steps" aria-label={`${hostPlatform} setup steps`}>
-          {installationStepsForPlatform(hostPlatform).map((step, index) => (
-            <li key={step.title} className="install-step">
-              <span className="install-step-number" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
-              <h3>{step.title}</h3>
-              <p>{step.description}</p>
-              <div className="install-command"><code>{step.command}</code></div>
-            </li>
-          ))}
-        </ol>
         <ol className="install-steps">
           {installationSteps.map((step, index) => (
-            <li key={step.title} id={installationStepId(step.title)} className="install-step">
+            <li key={step.title} className="install-step">
               <span className="install-step-number" aria-hidden="true">
                 {String(index + 1).padStart(2, "0")}
               </span>
               <h3>{step.title}</h3>
               <p>{step.description}</p>
-              <label className="install-progress">
-                <input type="checkbox" checked={Boolean(installationProgress[installationStepId(step.title)])} onChange={() => toggleInstallationStep(installationStepId(step.title))} />
-                Mark step complete
-              </label>
               <div className="install-command">
                 <code>{step.command}</code>
                 <button
@@ -2209,38 +2198,10 @@ export default function App() {
                 >
                   {copiedStep === index ? "Copied" : "Copy"}
                 </button>
-                <a className="step-link" href={`#${installationStepId(step.title)}`} onClick={() => copyInstallationLink(installationStepId(step.title))}>Link</a>
               </div>
             </li>
           ))}
         </ol>
-        <div className="compatibility-panel" aria-labelledby="compatibility-heading">
-          <h3 id="compatibility-heading">CLI compatibility</h3>
-          <label htmlFor="compatibility-workflow">Show rows for</label>
-          <select
-            id="compatibility-workflow"
-            value={compatibilityWorkflow}
-            onChange={(event) => setCompatibilityWorkflow(event.target.value as CommandName | "all")}
-          >
-            <option value="all">All workflows</option>
-            <option value="coverage">Coverage</option>
-            <option value="limits">Limits</option>
-            <option value="audit">Audit</option>
-          </select>
-          <div className="compatibility-table-wrap">
-            <table>
-              <caption className="sr-only">CLI versions filtered by workflow</caption>
-              <thead><tr><th>Version</th><th>Soroban SDK</th><th>Stellar CLI</th><th>Status</th></tr></thead>
-              <tbody>
-                {filterCompatibilityRows(cliCompatibility, compatibilityWorkflow).map((row) => (
-                  <tr key={row.version}>
-                    <td><code>{row.version}</code></td><td>{row.sorobanSdk}</td><td>{row.stellarCli}</td><td>{row.status}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
         <aside className="install-guide" aria-labelledby="install-guide-heading">
           <h3 id="install-guide-heading">Full installation instructions</h3>
           <p>
@@ -2461,8 +2422,6 @@ export default function App() {
                     ))}
                   </dl>
                   {renderModuleExample("events", "tests/events.rs", eventsExampleCode)}
-                  <h3>Cross-contract isolation</h3>
-                  <pre aria-label="event isolation example"><code>{eventIsolationExample}</code></pre>
                   <h3>Capture scenarios</h3>
                   <div className="scenario-list">
                     {eventScenarioExamples.map((scenario) => (
@@ -2857,6 +2816,8 @@ export default function App() {
                     aria-label={`Module ${mod.name}: ${mod.description}`}
                   >
 
+                  <article key={mod.name} className="module-card" aria-labelledby={`module-heading-${mod.name}`}>
+ main
                     <button
                       type="button"
                       className="module-card-select"
@@ -3234,9 +3195,13 @@ export default function App() {
                 aria-controls="command-workbench-panel"
                 tabIndex={command === name ? 0 : -1}
                 className={command === name ? "active" : ""}
-                onClick={() => changeCommand(name)}
+ fix/command-shell-mobile-tabs-copy-12-15
+                onClick={() => setCommand(name)}
                 onKeyDown={(event) => handleCommandTabKeyDown(event, index)}
+
+                onClick={() => changeCommand(name)}
                 aria-pressed={command === name}
+ main
               >
                 {name}
               </button>
@@ -3569,6 +3534,46 @@ export default function App() {
                 When enabled, the audit command exits with a non-zero status if any warnings are found.
               </div>
             </label>
+            <>
+              <label>
+                <div className="field-header">
+                  <span>Repository root</span>
+                  <span className="badge badge-optional">Optional</span>
+                </div>
+                <div id="repo-root-help" className="field-help">
+                  When set, absolute Audit source paths under this root preview as root-relative paths.
+                </div>
+                <input
+                  id="audit-repo-root"
+                  type="text"
+                  className={fieldClasses}
+                  value={repoRoot}
+                  onChange={(event) => setRepoRoot(event.target.value)}
+                  placeholder="/path/to/repo"
+                  aria-describedby="repo-root-help"
+                />
+                {repoRoot.trim() && effectivePath !== path && (
+                  <p className="field-help" data-testid="audit-relative-path-preview">
+                    Relative path: <code>{effectivePath}</code>
+                  </p>
+                )}
+              </label>
+              <label className="check">
+                <span className="check-content">
+                  {/* #100 — inline help text for strict checkbox */}
+                  <input type="checkbox" checked={strict} onChange={(event) => setStrict(event.target.checked)} aria-label="Fail on warnings (Audit strict mode)" aria-describedby="strict-help" />
+                  <span>Fail on warnings</span>
+                </span>
+                {renderFlagExplanation(
+                  "audit.strict",
+                  <span className="badge badge-optional">Optional</span>,
+                  "audit strict",
+                )}
+                <div id="strict-help" className="field-help">
+                  When enabled, the audit command exits with a non-zero status if any warnings are found.
+                </div>
+              </label>
+            </>
           )}
 
           <label>
@@ -3644,10 +3649,38 @@ export default function App() {
               Active generated command: {generated}
             </div>
             {/* Issue #34 — focusable so the command stays selectable without the clipboard */}
-            <code data-testid="command-output" ref={commandOutputRef} tabIndex={0}>
+            <code
+              data-testid="command-output"
+              ref={commandOutputRef}
+              tabIndex={0}
+              style={{ "--output-font-scale": outputFontScale } as React.CSSProperties}
+            >
               {highlightCommand(generated)}
             </code>
             <div className="output-actions">
+              <div className="output-font-controls" role="group" aria-label="Command output font size">
+                <button
+                  type="button"
+                  aria-label="Decrease output font size"
+                  onClick={() => setOutputFontScale((s) => Math.max(0.85, Number((s - 0.15).toFixed(2))))}
+                >
+                  A-
+                </button>
+                <button
+                  type="button"
+                  aria-label="Reset output font size"
+                  onClick={() => setOutputFontScale(1)}
+                >
+                  100%
+                </button>
+                <button
+                  type="button"
+                  aria-label="Increase output font size"
+                  onClick={() => setOutputFontScale((s) => Math.min(1.45, Number((s + 0.15).toFixed(2))))}
+                >
+                  A+
+                </button>
+              </div>
               <button type="button" className="button-reset" onClick={handleReset}>
                 Reset
               </button>
@@ -4181,7 +4214,6 @@ export default function App() {
                   Use the report to prioritize untested edge cases before shipping a contract update.
                 </li>
               </ol>
-
             </div>
           )}
         </article>
@@ -4365,14 +4397,6 @@ export default function App() {
           </div>
           {installFaqOpen && (
             <div id="install-faq-panel" className="guide-panel">
-              {installationTroubleshooting.map((entry) => (
-                <div key={entry.title} className="install-troubleshooting">
-                  <h4>{entry.title}</h4>
-                  <p><strong>Cause:</strong> {entry.cause}</p>
-                  <p><strong>Solution:</strong> {entry.solution}</p>
-                  {entry.command && <code>{entry.command}</code>}
-                </div>
-              ))}
               <h4>cargo install fails with "failed to compile"</h4>
               <p><strong>Cause:</strong> Outdated Rust toolchain or missing system dependencies.</p>
               <p><strong>Solution:</strong></p>
@@ -5040,6 +5064,62 @@ soroban-testkit = "0.2.0"`}</code>
               </ol>
               <p className="reference-note">
                 {localFileGuides.audit.offlineGuarantee}
+              </p>
+            </article>
+            
+            {/* Issue #473: Audit source tree example */}
+            <article className="reference-card">
+              <h3>{auditSourceTreeExample.title}</h3>
+              <p>{auditSourceTreeExample.description}</p>
+              <pre aria-label="Project directory structure"><code>{auditSourceTreeExample.structure}</code></pre>
+              <div className="nested-example">
+                <h4>Nested source directory example</h4>
+                <p>Path: <code>{auditSourceTreeExample.nestedExample.path}</code></p>
+                <details>
+                  <summary>Strict mode output</summary>
+                  <pre><code>{auditSourceTreeExample.nestedExample.strictOutput}</code></pre>
+                </details>
+                <details>
+                  <summary>Standard mode output</summary>
+                  <pre><code>{auditSourceTreeExample.nestedExample.standardOutput}</code></pre>
+                </details>
+              </div>
+            </article>
+
+            {/* Issue #476: Audit output triage guide */}
+            <article className="reference-card">
+              <h3>Audit output triage guide</h3>
+              <p>Separate missing path symptoms from reported findings with these next steps:</p>
+              <dl className="triage-guide">
+                {auditOutputTriageGuide.map((entry, index) => (
+                  <div key={index}>
+                    <dt><strong>{entry.symptom}</strong></dt>
+                    <dd>
+                      <p><em>Cause:</em> {entry.cause}</p>
+                      <p><em>Next step:</em> {entry.nextStep}</p>
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </article>
+
+            {/* Issue #474: Audit rerun note */}
+            <article className="reference-card">
+              <h3>Audit rerun note</h3>
+              <p>Capture the command, a supplied revision, and a blank outcome field for reproducibility:</p>
+              <pre aria-label="Audit rerun note template">
+                <code>{generateAuditRerunNote(buildCommand({
+                  command: "audit",
+                  path: "./src",
+                  format: "text",
+                  open: false,
+                  fn: "",
+                  ramp: "",
+                  strict: true,
+                }))}</code>
+              </pre>
+              <p className="reference-note">
+                Save this note with your security review documentation to reproduce audit results across code changes.
               </p>
             </article>
           </div>
