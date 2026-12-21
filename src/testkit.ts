@@ -1432,3 +1432,319 @@ export function lookupCoverageTroubleshooting(symptom: string): CoverageTroubles
     entry.symptoms.some((text) => query.includes(text)),
   );
 }
+
+// Issue #462: Limits measurement worksheet. Pure helpers; never execute contracts.
+export const LIMITS_WORKSHEET_MEASUREMENT_COLUMNS = ["cpu_instructions", "memory_bytes"] as const;
+export const LIMITS_WORKSHEET_COLUMNS = [
+  "function",
+  "ramp",
+  "input_size",
+  ...LIMITS_WORKSHEET_MEASUREMENT_COLUMNS,
+] as const;
+export const DEFAULT_LIMITS_INPUT_SIZES = [10, 50, 100, 500] as const;
+
+export interface LimitsWorksheetRow {
+  functionName: string;
+  ramp: string;
+  inputSize: number;
+  artifactPath: string;
+  command: string;
+}
+
+/** Parses comma, space, or newline separated positive integral input sizes. */
+export function parseLimitsInputSizes(
+  input: string | readonly (string | number)[],
+): number[] {
+  const rawValues = typeof input === "string" ? input.split(/[\s,;]+/) : input.map(String);
+  const seen = new Set<number>();
+  const sizes: number[] = [];
+  for (const raw of rawValues) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const value = Number(trimmed);
+    if (!Number.isInteger(value) || value <= 0 || seen.has(value)) continue;
+    seen.add(value);
+    sizes.push(value);
+  }
+  return sizes;
+}
+
+/** Builds worksheet rows with the shared function and ramp across input sizes. */
+export function buildLimitsWorksheetRows(
+  options: CommandOptions,
+  inputSizes: string | readonly (string | number)[] = DEFAULT_LIMITS_INPUT_SIZES,
+): LimitsWorksheetRow[] {
+  const sizes = parseLimitsInputSizes(inputSizes);
+  const effectiveSizes = sizes.length > 0 ? sizes : [...DEFAULT_LIMITS_INPUT_SIZES];
+  const artifactPath = hasPath(options.path) ? options.path : fallbackValues.limitsContract;
+  const functionName = options.fn.trim() || fallbackValues.limitsFunction;
+  const ramp = options.ramp.trim() || fallbackValues.limitsRamp;
+  const command = buildCommand({ ...options, command: "limits", path: artifactPath, fn: functionName, ramp });
+  return effectiveSizes.map((inputSize) => ({
+    functionName,
+    ramp,
+    inputSize,
+    artifactPath,
+    command,
+  }));
+}
+
+const escapeCsvCell = (value: string | number): string => {
+  const text = String(value);
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+};
+
+/**
+ * Builds a downloadable CSV with function, ramp, input size, and blank
+ * measurement columns for recording CPU instructions and memory bytes.
+ */
+export function buildLimitsWorksheetCsv(
+  options: CommandOptions,
+  inputSizes: string | readonly (string | number)[] = DEFAULT_LIMITS_INPUT_SIZES,
+): string {
+  const rows = buildLimitsWorksheetRows(options, inputSizes);
+  const lines = [LIMITS_WORKSHEET_COLUMNS.join(",")];
+  for (const row of rows) {
+    lines.push(
+      [
+        escapeCsvCell(row.functionName),
+        escapeCsvCell(row.ramp),
+        escapeCsvCell(row.inputSize),
+        ...LIMITS_WORKSHEET_MEASUREMENT_COLUMNS.map(() => ""),
+      ].join(","),
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+// Issue #463: Suggest ramp parameter names from pasted Rust signatures.
+export interface RustSignatureParameter {
+  name: string;
+  type: string;
+}
+
+const splitRustParameters = (parameterList: string): string[] => {
+  const parts: string[] = [];
+  let current = "";
+  let angleDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  for (const character of parameterList) {
+    if (character === "<") angleDepth += 1;
+    if (character === ">") angleDepth = Math.max(0, angleDepth - 1);
+    if (character === "(") parenDepth += 1;
+    if (character === ")") parenDepth = Math.max(0, parenDepth - 1);
+    if (character === "[") bracketDepth += 1;
+    if (character === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    if (character === "{") braceDepth += 1;
+    if (character === "}") braceDepth = Math.max(0, braceDepth - 1);
+    if (
+      character === "," &&
+      angleDepth === 0 &&
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      braceDepth === 0
+    ) {
+      parts.push(current);
+      current = "";
+    } else {
+      current += character;
+    }
+  }
+  if (current.trim()) parts.push(current);
+  return parts;
+};
+
+const isEnvironmentParameter = (parameter: RustSignatureParameter): boolean => {
+  const name = parameter.name.toLowerCase();
+  if (name === "env" || name === "_env" || name === "environment") return true;
+  const compactType = parameter.type.replace(/\s+/g, "");
+  return /(?:^|[<&,(])(?:[A-Za-z_][A-Za-z0-9_]*::)*(?:Env|TestEnv)(?=$|[>,)])/.test(compactType);
+};
+
+/** Parses named parameters from every Rust `fn` signature in the pasted text. */
+export function parseRustFunctionParameters(pasted: string): RustSignatureParameter[] {
+  const source = pasted
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n\r]*/g, "");
+  const parameters: RustSignatureParameter[] = [];
+  const signaturePattern = /\bfn\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^>{}()]*>)?\s*\(/g;
+  let signature = signaturePattern.exec(source);
+  while (signature) {
+    const openIndex = signaturePattern.lastIndex - 1;
+    let depth = 0;
+    let closeIndex = -1;
+    for (let index = openIndex; index < source.length; index += 1) {
+      if (source[index] === "(") depth += 1;
+      else if (source[index] === ")") {
+        depth -= 1;
+        if (depth === 0) {
+          closeIndex = index;
+          break;
+        }
+      }
+    }
+    if (closeIndex < 0) break;
+    const parameterList = source.slice(openIndex + 1, closeIndex);
+    for (const rawPart of splitRustParameters(parameterList)) {
+      const part = rawPart
+        .replace(/^\s*(?:#\[[^\]]*\]\s*)+/, "")
+        .trim();
+      if (!part || /^(?:&\s*)?(?:mut\s+)?self(?:\s*:.*)?$/.test(part)) continue;
+      const colonIndex = part.indexOf(":");
+      if (colonIndex < 0) continue;
+      const namePart = part.slice(0, colonIndex).replace(/^(?:mut|ref)\s+/, "").trim();
+      const type = part.slice(colonIndex + 1).trim();
+      const nameMatch = namePart.match(/([A-Za-z_][A-Za-z0-9_]*)\s*$/);
+      if (!nameMatch || !type || nameMatch[1] === "_") continue;
+      parameters.push({ name: nameMatch[1], type });
+    }
+    signaturePattern.lastIndex = closeIndex + 1;
+    signature = signaturePattern.exec(source);
+  }
+  return parameters;
+}
+
+/** Lists unique named parameters from pasted Rust signatures, excluding the environment argument. */
+export function suggestRampNamesFromRustSignature(pasted: string): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const parameter of parseRustFunctionParameters(pasted)) {
+    if (isEnvironmentParameter(parameter)) continue;
+    if (seen.has(parameter.name)) continue;
+    seen.add(parameter.name);
+    names.push(parameter.name);
+  }
+  return names;
+}
+
+export const suggestRampNames = suggestRampNamesFromRustSignature;
+export const suggestRampParameters = suggestRampNamesFromRustSignature;
+export const suggestRampsFromRustSignature = suggestRampNamesFromRustSignature;
+export const parseRustSignatureParameters = parseRustFunctionParameters;
+
+// Issue #465: Compare Limits commands for two WASM artifact versions with shared inputs.
+export interface LimitsVersionComparison {
+  version: "A" | "B";
+  label: string;
+  artifactPath: string;
+  command: string;
+}
+
+/**
+ * Generates two Limits commands using the same function and ramp inputs while
+ * pointing each command at a different WASM artifact path.
+ */
+export function compareLimitsCommands(
+  options: CommandOptions,
+  artifactPathA: string,
+  artifactPathB: string,
+): LimitsVersionComparison[] {
+  const fallbackPath = hasPath(options.path) ? options.path : fallbackValues.limitsContract;
+  const paths: Array<{ version: "A" | "B"; label: string; artifactPath: string }> = [
+    { version: "A", label: "Version A", artifactPath: artifactPathA.trim() || fallbackPath },
+    { version: "B", label: "Version B", artifactPath: artifactPathB.trim() || fallbackPath },
+  ];
+  const fn = options.fn.trim() || fallbackValues.limitsFunction;
+  const ramp = options.ramp.trim() || fallbackValues.limitsRamp;
+  return paths.map((entry) => ({
+    ...entry,
+    command: buildCommand({ ...options, command: "limits", path: entry.artifactPath, fn, ramp }),
+  }));
+}
+
+export const compareLimitsVersions = compareLimitsCommands;
+export const buildLimitsVersionComparison = compareLimitsCommands;
+export const compareLimitsAcrossVersions = compareLimitsCommands;
+
+// Issue #466: Distinguish Limits artifact loading, function lookup, and argument selection failures.
+export type LimitsFailureStageId = "artifact-loading" | "function-lookup" | "argument-selection";
+
+export interface LimitsFailureStageExplanation {
+  id: LimitsFailureStageId;
+  stage: "Artifact loading" | "Function lookup" | "Argument selection";
+  summary: string;
+  exampleError: string;
+  cause: string;
+  nextCheck: string;
+  exampleCommand: string;
+}
+
+/**
+ * Builds examples for the three failure stages using the configured WASM path,
+ * function, and ramp parameter. Pure; no contract or CLI command is executed.
+ */
+export function explainLimitsFailureStages(options: CommandOptions): LimitsFailureStageExplanation[] {
+  const artifactPath = hasPath(options.path) ? options.path : fallbackValues.limitsContract;
+  const fn = options.fn.trim() || fallbackValues.limitsFunction;
+  const ramp = options.ramp.trim() || fallbackValues.limitsRamp;
+  const command = buildCommand({ ...options, command: "limits", path: artifactPath, fn, ramp });
+  const quotedArtifact = quoteShellArg(protectOptionPrefix(artifactPath));
+  return [
+    {
+      id: "artifact-loading",
+      stage: "Artifact loading",
+      summary: "The compiled WASM artifact could not be read or decoded before exports were inspected.",
+      exampleError: `Error: failed to load WASM artifact "${artifactPath}": No such file or directory`,
+      cause: "The --contract path is missing, points to a directory, or references a build that has not produced the file.",
+      nextCheck: `Confirm the custom artifact exists before re-running: test -f ${quotedArtifact}`,
+      exampleCommand: command,
+    },
+    {
+      id: "function-lookup",
+      stage: "Function lookup",
+      summary: "The artifact loaded, but the requested function name was not found in its export table.",
+      exampleError: `Error: function "${fn}" was not found in artifact "${artifactPath}"`,
+      cause: "The --fn value does not match an exported entry point, differs by case, or comes from a stale artifact.",
+      nextCheck: `Check that "${fn}" is exported by the contract that produced this WASM artifact.`,
+      exampleCommand: command,
+    },
+    {
+      id: "argument-selection",
+      stage: "Argument selection",
+      summary: "The function was found, but the ramp value did not match a selectable named argument.",
+      exampleError: `Error: ramp parameter "${ramp}" is not a named argument of "${fn}"`,
+      cause: "The --ramp value is not present in the function signature, or the environment argument was selected instead.",
+      nextCheck: `Paste the Rust signature for "${fn}" and choose a named parameter other than env.`,
+      exampleCommand: command,
+    },
+  ];
+}
+
+/** Classifies a Limit failure message into one of the three user-facing stages. */
+export function classifyLimitsFailure(errorMessage: string): LimitsFailureStageId | null {
+  const message = errorMessage.toLowerCase();
+  if (!message.trim()) return null;
+  const mentionsFunction = /\b(?:function|fn|exports?|exported|symbol)\b/.test(message);
+  const describesLookupFailure =
+    /\b(?:not found|missing|unknown|unrecognized|unsupported|lookup|no such|not exported|does not exist|absent|invalid)\b/.test(
+      message,
+    );
+  if (mentionsFunction && describesLookupFailure) {
+    return "function-lookup";
+  }
+  const mentionsArtifact = /\b(?:wasm|artifact|file|path)\b|\.wasm\b|--contract/.test(message);
+  const describesArtifactFailure =
+    /\b(?:not found|missing|load|read|open|decode|exist|denied|invalid|corrupt|parse|malformed|failed|error|unable|enoent)\b/.test(
+      message,
+    );
+  if (
+    (mentionsArtifact && describesArtifactFailure) ||
+    /\b(?:no such file|enoent)\b/.test(message)
+  ) {
+    return "artifact-loading";
+  }
+  if (/\b(?:ramp|argument|parameter|signature|named arg)\b/.test(message)) {
+    return "argument-selection";
+  }
+  return null;
+}
+
+export const classifyLimitsError = classifyLimitsFailure;
+export const explainLimitsFailure = explainLimitsFailureStages;
+export const getLimitsFailureStages = explainLimitsFailureStages;
+export const buildLimitsWorksheet = buildLimitsWorksheetRows;
+export const buildLimitsMeasurementWorksheet = buildLimitsWorksheetRows;
+export const buildLimitsWorksheetCsvDownload = buildLimitsWorksheetCsv;
+export const buildLimitsMeasurementWorksheetCsv = buildLimitsWorksheetCsv;
